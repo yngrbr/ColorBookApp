@@ -5,6 +5,9 @@ struct ClientDetailView: View {
     @Bindable var client: Client
     @Environment(\.modelContext) private var context
     
+    // Состояние для открытия карточки записи
+    @State private var appointmentToEdit: Appointment?
+    
     // Сортируем историю визитов от новых к старым
     var history: [Appointment] {
         client.appointments.sorted { $0.startDate > $1.startDate }
@@ -65,23 +68,35 @@ struct ClientDetailView: View {
                                 .padding(.vertical, 8)
                         } else {
                             ForEach(history) { appointment in
-                                VStack(alignment: .leading, spacing: 8) {
-                                    HStack {
-                                        Text(appointment.startDate.formatted(date: .abbreviated, time: .shortened))
-                                            .font(.system(.subheadline, design: .rounded).weight(.semibold))
-                                        Spacer()
-                                        Text("\(NSDecimalNumber(decimal: appointment.price).intValue) ₽")
-                                            .font(.system(.subheadline, design: .rounded).weight(.bold))
-                                            .foregroundStyle(.green)
+                                Button {
+                                    appointmentToEdit = appointment
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        HStack {
+                                            Text(appointment.startDate.formatted(date: .abbreviated, time: .shortened))
+                                                .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                                                .foregroundStyle(.primary)
+                                            Spacer()
+                                            Text("\(NSDecimalNumber(decimal: appointment.price).intValue) ₽")
+                                                .font(.system(.subheadline, design: .rounded).weight(.bold))
+                                                .foregroundStyle(.green)
+                                            
+                                            // Маленькая стрелочка, чтобы было понятно, что можно нажать
+                                            Image(systemName: "chevron.right")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        
+                                        if let formula = appointment.formula, !formula.brand.isEmpty {
+                                            Text("\(formula.brand) · \(formula.composition)")
+                                                .font(.system(.caption, design: .rounded))
+                                                .foregroundStyle(.secondary)
+                                        }
                                     }
-                                    
-                                    if let formula = appointment.formula, !formula.brand.isEmpty {
-                                        Text("\(formula.brand) · \(formula.composition)")
-                                            .font(.system(.caption, design: .rounded))
-                                            .foregroundStyle(.secondary)
-                                    }
+                                    .padding(.vertical, 8)
+                                    .contentShape(Rectangle())
                                 }
-                                .padding(.vertical, 8)
+                                .buttonStyle(.plain)
                                 
                                 if appointment != history.last {
                                     Divider().background(Color.white.opacity(0.2))
@@ -97,8 +112,10 @@ struct ClientDetailView: View {
         }
         .navigationTitle(client.name)
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $appointmentToEdit) { appointment in
+            EditAppointmentView(appointment: appointment)
+        }
         .onDisappear {
-            // Сохраняем изменения при выходе
             try? context.save()
         }
     }

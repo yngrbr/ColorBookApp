@@ -1,275 +1,324 @@
 import SwiftUI
 import SwiftData
+import PhotosUI
 
 struct EditAppointmentView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
-    
+
     @Bindable var appointment: Appointment
     
-    // Для экспорта
-    @State private var isSharingFormula = false
-    @State private var isSharingVisit = false
+    @State private var clientName = ""
+    @State private var clientPhone = ""
+    @State private var clientSocial = ""
+    @State private var startDate = Date()
+    @State private var endDate = Date()
+    @State private var priceString = ""
+    @State private var materialCostString = ""
+    @State private var isPriceConfirmed = false
+    @State private var status: AppointmentStatus = .planned
+    @State private var brand = ""
+    @State private var composition = ""
+    @State private var note = ""
+
+    @State private var selectedPhotoBefore: PhotosPickerItem?
+    @State private var selectedPhotoAfter: PhotosPickerItem?
+    @State private var photoBeforeData: Data?
+    @State private var photoAfterData: Data?
+
+    @State private var newRescheduleDate = Date()
+    @State private var showNewRescheduledAppointment = false
     
-    // Для полноэкранного фото
-    @State private var fullScreenImage: UIImage? = nil
-    @State private var scale: CGFloat = 1.0
-    
-    // Получаем настройки адреса из базы
-    @Query private var settings: [AppSettings]
-    private var salonAddress: String {
-        settings.first?.salonAddress ?? "Адрес не указан"
+    @State private var showRescheduleAlert = false
+    @State private var showDeleteAlert = false
+
+    private var isPhoneValid: Bool {
+        if clientPhone.isEmpty { return true }
+        let digits = clientPhone.filter { $0.isNumber }
+        return digits.count == 11
     }
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("Клиент") {
-                    if let client = appointment.client {
-                        TextField("Имя", text: Bindable(client).name)
-                        TextField("Телефон", text: Bindable(client).phone)
-                        TextField("Соцсеть", text: Bindable(client).socialLink)
-                    } else {
-                        Text("Клиент не указан")
-                            .foregroundStyle(.secondary)
-                    }
-                }
+            ZStack {
+                MeshBackground()
                 
-                Section("Время и Статус") {
-                    DatePicker("Начало", selection: $appointment.startDate, displayedComponents: [.date, .hourAndMinute])
-                    DatePicker("Конец", selection: $appointment.endDate, displayedComponents: [.hourAndMinute])
-                    
-                    Picker("Статус", selection: $appointment.status) {
-                        ForEach(AppointmentStatus.allCases, id: \.self) { s in
-                            Text(s.rawValue).tag(s)
+                ScrollView {
+                    VStack(spacing: 20) {
+                        // СЕКЦИЯ: КЛИЕНТ
+                        GlassSection(title: "Клиент") {
+                            HStack(spacing: 12) {
+                                Image(systemName: "person.fill").foregroundStyle(.blue).frame(width: 24)
+                                TextField("Имя", text: $clientName).font(.system(.body, design: .rounded))
+                            }.padding(.vertical, 8)
+                            Divider().background(Color.white.opacity(0.2))
+                            HStack(spacing: 12) {
+                                Image(systemName: "phone.fill").foregroundStyle(.green).frame(width: 24)
+                                TextField("Телефон", text: $clientPhone).font(.system(.body, design: .rounded)).keyboardType(.phonePad)
+                                    .onChange(of: clientPhone) { _, newValue in
+                                        clientPhone = formatPhoneNumber(newValue)
+                                    }
+                            }.padding(.vertical, 8)
+                            if !isPhoneValid && !clientPhone.isEmpty {
+                                Text("Пожалуйста, введите номер полностью").font(.caption).foregroundStyle(.red)
+                            }
+                            Divider().background(Color.white.opacity(0.2))
+                            HStack(spacing: 12) {
+                                Image(systemName: "link").foregroundStyle(.purple).frame(width: 24)
+                                TextField("Соцсеть (ссылка)", text: $clientSocial)
+                                    .font(.system(.body, design: .rounded)).keyboardType(.URL).textInputAutocapitalization(.never)
+                            }.padding(.vertical, 8)
                         }
-                    }
-                }
-                
-                Section("Финансы") {
-                    TextField("Цена для клиента", value: $appointment.price, format: .number)
-                    TextField("Расход на материалы", value: $appointment.materialCost, format: .number)
-                    Toggle("Цена окончательная", isOn: $appointment.isPriceConfirmed)
-                }
-                
-                Section("Формула") {
-                    if let formula = appointment.formula {
-                        TextField("Бренд", text: Bindable(formula).brand)
-                        TextField("Состав", text: Bindable(formula).composition)
                         
-                        Button {
-                            isSharingFormula = true
+                        // СЕКЦИЯ: ВРЕМЯ И СТАТУС
+                        GlassSection(title: "Время и Статус") {
+                            DatePicker("Начало", selection: $startDate, displayedComponents: [.date, .hourAndMinute])
+                                .font(.system(.body, design: .rounded)).padding(.vertical, 8)
+                            Divider().background(Color.white.opacity(0.2))
+                            DatePicker("Конец", selection: $endDate, displayedComponents: [.hourAndMinute])
+                                .font(.system(.body, design: .rounded)).padding(.vertical, 8)
+                            Divider().background(Color.white.opacity(0.2))
+                            Picker("Статус", selection: $status) {
+                                ForEach(AppointmentStatus.allCases, id: \.self) { s in Text(s.rawValue).tag(s) }
+                            }
+                            .font(.system(.body, design: .rounded)).padding(.vertical, 8)
+                            .onChange(of: status) { oldValue, newValue in
+                                if newValue == .rescheduled && oldValue != .rescheduled {
+                                    showRescheduleAlert = true
+                                }
+                            }
+                        }
+                        
+                        // СЕКЦИЯ: ФИНАНСЫ
+                        GlassSection(title: "Финансы") {
+                            HStack(spacing: 12) {
+                                Image(systemName: "banknote.fill").foregroundStyle(.green).frame(width: 24)
+                                TextField("Цена для клиента (₽)", text: $priceString)
+                                    .font(.system(.body, design: .rounded)).keyboardType(.numberPad)
+                            }.padding(.vertical, 8)
+                            Divider().background(Color.white.opacity(0.2))
+                            HStack(spacing: 12) {
+                                Image(systemName: "cart.fill").foregroundStyle(.orange).frame(width: 24)
+                                TextField("Расход на материалы (₽)", text: $materialCostString)
+                                    .font(.system(.body, design: .rounded)).keyboardType(.numberPad)
+                            }.padding(.vertical, 8)
+                            Divider().background(Color.white.opacity(0.2))
+                            Toggle("Цена окончательная", isOn: $isPriceConfirmed)
+                                .font(.system(.body, design: .rounded)).tint(.green).padding(.vertical, 8)
+                        }
+                        
+                        // СЕКЦИЯ: ФОРМУЛА
+                        GlassSection(title: "Формула") {
+                            HStack(spacing: 12) {
+                                Image(systemName: "paintpalette.fill").foregroundStyle(.pink).frame(width: 24)
+                                TextField("Бренд", text: $brand).font(.system(.body, design: .rounded))
+                            }.padding(.vertical, 8)
+                            Divider().background(Color.white.opacity(0.2))
+                            HStack(spacing: 12) {
+                                Image(systemName: "eyedropper").foregroundStyle(.cyan).frame(width: 24)
+                                TextField("Состав", text: $composition).font(.system(.body, design: .rounded))
+                            }.padding(.vertical, 8)
+                        }
+                        
+                        // СЕКЦИЯ: ФОТО
+                        GlassSection(title: "Фото до / после") {
+                            HStack(spacing: 20) {
+                                PhotosPicker(selection: $selectedPhotoBefore, matching: .images) {
+                                    VStack {
+                                        if let data = photoBeforeData, let uiImage = UIImage(data: data) {
+                                            Image(uiImage: uiImage).resizable().scaledToFill().frame(width: 100, height: 100).clipShape(RoundedRectangle(cornerRadius: 12))
+                                        } else {
+                                            VStack(spacing: 8) {
+                                                Image(systemName: "camera").font(.largeTitle).foregroundStyle(.secondary)
+                                                Text("До").font(.caption).foregroundStyle(.secondary)
+                                            }.frame(width: 100, height: 100).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                                        }
+                                    }
+                                }
+                                
+                                PhotosPicker(selection: $selectedPhotoAfter, matching: .images) {
+                                    VStack {
+                                        if let data = photoAfterData, let uiImage = UIImage(data: data) {
+                                            Image(uiImage: uiImage).resizable().scaledToFill().frame(width: 100, height: 100).clipShape(RoundedRectangle(cornerRadius: 12))
+                                        } else {
+                                            VStack(spacing: 8) {
+                                                Image(systemName: "camera").font(.largeTitle).foregroundStyle(.secondary)
+                                                Text("После").font(.caption).foregroundStyle(.secondary)
+                                            }.frame(width: 100, height: 100).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 8)
+                            .onChange(of: selectedPhotoBefore) { _, newItem in
+                                Task {
+                                    if let data = try? await newItem?.loadTransferable(type: Data.self) { photoBeforeData = data }
+                                }
+                            }
+                            .onChange(of: selectedPhotoAfter) { _, newItem in
+                                Task {
+                                    if let data = try? await newItem?.loadTransferable(type: Data.self) { photoAfterData = data }
+                                }
+                            }
+                        }
+                        
+                        // СЕКЦИЯ: ЗАМЕТКА
+                        GlassSection(title: "Заметка") {
+                            TextField("Комментарий...", text: $note, axis: .vertical)
+                                .font(.system(.body, design: .rounded)).lineLimit(3...6).padding(.vertical, 8)
+                        }
+                        
+                        // НОВАЯ КНОПКА УДАЛЕНИЯ ВНИЗУ
+                        Button(role: .destructive) {
+                            showDeleteAlert = true
                         } label: {
                             HStack {
-                                Image(systemName: "square.and.arrow.up")
-                                Text("Отправить формулу клиенту")
+                                Image(systemName: "trash")
+                                Text("Удалить запись")
+                                    .font(.system(.body, design: .rounded).weight(.semibold))
                             }
-                            .foregroundStyle(.blue)
+                            .foregroundStyle(.red)
+                            .frame(maxWidth: .infinity)
+                            .padding()
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+                            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.red.opacity(0.3), lineWidth: 1))
                         }
-                    } else {
-                        Button("Добавить формулу") {
-                            let newFormula = ColorFormula(brand: "", composition: "", processingTime: 30)
-                            newFormula.appointment = appointment
-                            context.insert(newFormula)
-                        }
-                    }
-                }
-                
-                Section("Фото (До / После)") {
-                    PhotoGalleryView(appointment: appointment) { image in
-                        withAnimation(.easeInOut) {
-                            fullScreenImage = image
-                            scale = 1.0
-                        }
-                    }
-                    .padding(.vertical, 8)
-                }
-                
-                Section("Заметка") {
-                    TextField("Комментарий", text: $appointment.note, axis: .vertical)
-                }
-                
-                Section {
-                    Button {
-                        isSharingVisit = true
-                    } label: {
-                        HStack {
-                            Image(systemName: "message.fill")
-                                .foregroundStyle(.green)
-                            Text("Отправить подтверждение визита")
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            Image(systemName: "square.and.arrow.up")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                
-                // НОВАЯ СЕКЦИЯ УДАЛЕНИЯ ЗАПИСИ
-                Section {
-                    Button(role: .destructive) {
-                        // Отменяем уведомление перед удалением
-                        NotificationManager.shared.cancelReminder(for: appointment)
+                        .padding(.top, 10)
                         
-                        context.delete(appointment)
-                        try? context.save()
-                        dismiss()
-                    } label: {
-                        HStack {
-                            Spacer()
-                            Text("Удалить запись")
-                                .font(.system(.body, design: .rounded).weight(.bold))
-                            Spacer()
-                        }
                     }
+                    .padding(.horizontal).padding(.top, 16).padding(.bottom, 40)
+                }
+                .onTapGesture {
+                    hideKeyboard()
                 }
             }
             .navigationTitle("Редактирование")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Отмена") { dismiss() }.foregroundStyle(.secondary)
+                }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Готово") {
-                        try? context.save()
-                        // Планируем уведомление при сохранении
-                        NotificationManager.shared.scheduleAppointmentReminder(for: appointment)
-                        dismiss()
-                    }
+                    Button("Сохранить") { saveChanges() }
+                        .font(.system(.body, design: .rounded).weight(.bold))
+                        .disabled(clientName.isEmpty || !isPhoneValid)
                 }
             }
+            .onAppear { loadData() }
             .environment(\.locale, Locale(identifier: "ru_RU"))
             
-            // ОКНО ДЛЯ ОТПРАВКИ ФОРМУЛЫ
-            .sheet(isPresented: $isSharingFormula) {
-                if let formula = appointment.formula {
-                    let text = "Ваша формула окрашивания: \(formula.brand) — \(formula.composition). Время выдержки: \(formula.processingTime) мин."
-                    SharingView(text: text, isPresented: $isSharingFormula)
+            .alert("Создать новую запись?", isPresented: $showRescheduleAlert) {
+                Button("Да, создать") {
+                    status = .rescheduled
+                    appointment.status = .rescheduled
+                    try? context.save()
+                    newRescheduleDate = Calendar.current.date(byAdding: .day, value: 2, to: startDate) ?? startDate
+                    showNewRescheduledAppointment = true
                 }
+                Button("Нет, просто изменить статус", role: .cancel) {
+                    status = .rescheduled
+                    appointment.status = .rescheduled
+                    try? context.save()
+                }
+            } message: {
+                Text("Вы хотите создать новую запись с теми же данными на другую дату?")
             }
             
-            // ОКНО ДЛЯ ОТПРАВКИ ВИЗИТА
-            .sheet(isPresented: $isSharingVisit) {
-                let dateStr = appointment.startDate.formatted(.dateTime.day().month(.wide).weekday(.wide).locale(Locale(identifier: "ru_RU")))
-                let timeStr = appointment.startDate.formatted(date: .omitted, time: .shortened)
-                let clientName = appointment.client?.name ?? "Клиент"
-                
-                let text = """
-                Здравствуйте, \(clientName)!
-                
-                Подтверждаю вашу запись:
-                📅 \(dateStr)
-                🕒 \(timeStr)
-                📍 \(salonAddress)
-                
-                Ждем вас! Если планы изменятся, пожалуйста, предупредите заранее.
-                """
-                
-                SharingView(text: text, isPresented: $isSharingVisit)
-            }
-        }
-        // НАЛОЖЕНИЕ ФОТО НА ВЕСЬ ЭКРАН (С ЗУМОМ)
-        .overlay {
-            if let image = fullScreenImage {
-                ZStack {
-                    // СЕРЫЙ МАТОВЫЙ ФОН
-                    Rectangle()
-                        .fill(.ultraThinMaterial)
-                        .ignoresSafeArea()
-                        .opacity(0.95)
-                        .onTapGesture {
-                            withAnimation(.easeInOut) {
-                                fullScreenImage = nil
-                                scale = 1.0
-                            }
-                        }
-                    
-                    // ФОТО С ЖЕСТАМИ
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
-                        .scaleEffect(scale)
-                        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                        .shadow(color: .black.opacity(0.2), radius: 30, x: 0, y: 15)
-                        .padding(20)
-                        .gesture(
-                            MagnificationGesture()
-                                .onChanged { value in scale = value }
-                                .onEnded { _ in
-                                    withAnimation(.spring()) {
-                                        if scale < 1.0 { scale = 1.0 }
-                                        else if scale > 4.0 { scale = 4.0 }
-                                    }
-                                }
-                        )
-                        .onTapGesture(count: 2) {
-                            withAnimation(.spring()) {
-                                scale = scale > 1.0 ? 1.0 : 2.5
-                            }
-                        }
-                    
-                    // КРЕСТИК
-                    VStack {
-                        HStack {
-                            Spacer()
-                            Button {
-                                withAnimation(.easeInOut) {
-                                    fullScreenImage = nil
-                                    scale = 1.0
-                                }
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.title)
-                                    .foregroundStyle(.primary, .ultraThinMaterial)
-                                    .padding()
-                            }
-                        }
-                        Spacer()
-                    }
+            .alert("Удалить запись?", isPresented: $showDeleteAlert) {
+                Button("Удалить", role: .destructive) {
+                    NotificationManager.shared.cancelReminder(for: appointment)
+                    context.delete(appointment)
+                    try? context.save()
+                    dismiss()
                 }
-                .zIndex(999)
-                .transition(.opacity)
+                Button("Отмена", role: .cancel) {}
+            } message: {
+                Text("Вы уверены, что хотите удалить эту запись? Это действие нельзя отменить.")
+            }
+            
+            .sheet(isPresented: $showNewRescheduledAppointment) {
+                let duration = endDate.timeIntervalSince(startDate)
+                let newEndDate = newRescheduleDate.addingTimeInterval(duration)
+                
+                AddAppointmentView(
+                    initialDate: newRescheduleDate,
+                    prefilledClient: appointment.client,
+                    prefilledPrice: appointment.price,
+                    prefilledBrand: appointment.formula?.brand,
+                    prefilledComposition: appointment.formula?.composition,
+                    prefilledNote: appointment.note,
+                    prefilledStartDate: newRescheduleDate,
+                    prefilledEndDate: newEndDate
+                )
+                .id(newRescheduleDate)
+                .onDisappear {
+                    dismiss()
+                }
             }
         }
     }
-}
 
-// УНИВЕРСАЛЬНЫЙ ЭКРАН ДЛЯ ОТПРАВКИ ТЕКСТА
-struct SharingView: View {
-    let text: String
-    @Binding var isPresented: Bool
-    
-    var body: some View {
-        VStack(spacing: 20) {
-            Text("Сообщение готово")
-                .font(.headline)
-                .padding(.top)
-            
-            ScrollView {
-                Text(text)
-                    .padding()
-                    .background(Color.gray.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
-                    .padding(.horizontal)
-            }
-            .frame(maxHeight: 200)
-            
-            ShareLink(item: text) {
-                HStack {
-                    Image(systemName: "square.and.arrow.up")
-                    Text("Поделиться")
-                }
-                .font(.headline)
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .padding()
-                .background(Color.blue, in: RoundedRectangle(cornerRadius: 12))
-            }
-            .padding(.horizontal)
-            
-            Button("Закрыть") {
-                isPresented = false
-            }
-            .foregroundStyle(.secondary)
-            .padding(.bottom)
+    private func loadData() {
+        clientName = appointment.client?.name ?? ""
+        clientPhone = appointment.client?.phone ?? ""
+        clientSocial = appointment.client?.socialLink ?? ""
+        startDate = appointment.startDate
+        endDate = appointment.endDate
+        priceString = NSDecimalNumber(decimal: appointment.price).stringValue
+        materialCostString = NSDecimalNumber(decimal: appointment.materialCost).stringValue
+        isPriceConfirmed = appointment.isPriceConfirmed
+        status = appointment.status
+        brand = appointment.formula?.brand ?? ""
+        composition = appointment.formula?.composition ?? ""
+        note = appointment.note
+        photoBeforeData = appointment.photoBefore
+        photoAfterData = appointment.photoAfter
+    }
+
+    private func saveChanges() {
+        appointment.startDate = startDate
+        appointment.endDate = endDate
+        appointment.price = Decimal(string: priceString) ?? 0
+        appointment.materialCost = Decimal(string: materialCostString) ?? 0
+        appointment.isPriceConfirmed = isPriceConfirmed
+        appointment.status = status
+        appointment.note = note
+        appointment.photoBefore = photoBeforeData
+        appointment.photoAfter = photoAfterData
+        
+        if let client = appointment.client {
+            client.name = clientName
+            client.phone = clientPhone
+            client.socialLink = clientSocial
         }
-        .presentationDetents([.height(400)])
+        
+        if !brand.isEmpty || !composition.isEmpty {
+            if let formula = appointment.formula {
+                formula.brand = brand
+                formula.composition = composition
+            } else {
+                let newFormula = ColorFormula(brand: brand, composition: composition, processingTime: 30)
+                newFormula.appointment = appointment
+                context.insert(newFormula)
+            }
+        }
+        
+        try? context.save()
+        dismiss()
+    }
+    
+    private func formatPhoneNumber(_ text: String) -> String {
+        var digits = text.filter { $0.isNumber }
+        if digits.hasPrefix("9") { digits = "7" + digits }
+        if digits.isEmpty { return "" }
+        let maxDigits = String(digits.prefix(11))
+        var formatted = ""
+        for (index, char) in maxDigits.enumerated() {
+            if index == 0 { formatted += "+7" }
+            else if index == 1 || index == 4 || index == 7 || index == 9 { formatted += " \(char)" }
+            else { formatted += String(char) }
+        }
+        return formatted
     }
 }

@@ -1,5 +1,12 @@
 import SwiftUI
 
+// РАСШИРЕНИЕ ДЛЯ СКРЫТИЯ КЛАВИАТУРЫ
+extension View {
+    func hideKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+}
+
 struct SummaryTile: View {
     let icon: String
     let title: String
@@ -26,6 +33,7 @@ struct SummaryTile: View {
     }
 }
 
+// ОПТИМИЗИРОВАННЫЙ DAYSTRIP
 struct DayStrip: View {
     @Binding var selectedDate: Date
     let appointments: [Appointment]
@@ -35,6 +43,19 @@ struct DayStrip: View {
     private let daysRange = -7...30
     private let russianShortWeekdays = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
 
+    private var statuses: [Date: (status: AppointmentStatus?, isDayOff: Bool)] {
+        var dict: [Date: (AppointmentStatus?, Bool)] = [:]
+        for offset in daysRange {
+            if let date = calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: .now)) {
+                let dayAppointments = appointments.filter { calendar.isDate($0.startDate, inSameDayAs: date) }
+                let isDayOff = allDayOffs.contains { calendar.isDate($0.date, inSameDayAs: date) }
+                let status = getDominantStatus(dayAppointments)
+                dict[date] = (status, isDayOff)
+            }
+        }
+        return dict
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
@@ -42,91 +63,15 @@ struct DayStrip: View {
                     ForEach(daysRange, id: \.self) { offset in
                         if let date = calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: .now)) {
                             let isSelected = calendar.isDate(date, inSameDayAs: selectedDate)
-                            let isDayOff = allDayOffs.contains { calendar.isDate($0.date, inSameDayAs: date) }
+                            let dayData = statuses[date]
                             
-                            let dayAppointments = appointments.filter { calendar.isDate($0.startDate, inSameDayAs: date) }
-                            let dominantStatus = getDominantStatus(dayAppointments)
-                            
-                            // Цвет фона
-                            let statusColor: Color = {
-                                if isDayOff { return .purple }
-                                guard let status = dominantStatus else { return .clear }
-                                switch status {
-                                case .completed: return .green
-                                case .planned: return .yellow
-                                case .rescheduled: return .pink
-                                case .cancelled, .noShow: return .red
-                                }
-                            }()
-                            
-                            let weekday = calendar.component(.weekday, from: date)
-                            let dayIndex = (weekday + 5) % 7
-                            
-                            // Логика контраста текста
-                            let isColored = (dominantStatus != nil || isDayOff)
-                            let textColor: Color = isSelected ? .white : (isColored ? .black.opacity(0.8) : .primary)
-                            let secondaryTextColor: Color = isSelected ? .white.opacity(0.8) : (isColored ? .black.opacity(0.6) : .secondary)
-                            
-                            VStack(spacing: 2) {
-                                Text(russianShortWeekdays[dayIndex])
-                                    .font(.caption2)
-                                    .foregroundStyle(secondaryTextColor)
-                                
-                                Text(date, format: .dateTime.day())
-                                    .font(.headline)
-                                    .foregroundStyle(textColor)
-                                
-                                // ЭМОДЗИ СТАТУСА
-                                if isDayOff {
-                                    Text("🌴")
-                                        .font(.caption2)
-                                } else if let status = dominantStatus {
-                                    Text(statusEmoji(status))
-                                        .font(.caption2)
-                                } else {
-                                    Color.clear.frame(width: 10, height: 10)
-                                }
-                            }
-                            .frame(width: 48, height: 66)
-                            .background {
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .fill(isSelected ? Color(.darkGray) : (statusColor.opacity(statusColor == .clear ? 0 : 0.2)))
-                                    .shadow(color: .black.opacity(0.15), radius: 6, x: 0, y: 4)
-                            }
-                            .overlay(alignment: .top) {
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [.white.opacity(0.5), .clear],
-                                            startPoint: .top,
-                                            endPoint: .center
-                                        )
-                                    )
-                                    .frame(height: 20)
-                            }
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .stroke(
-                                        LinearGradient(
-                                            colors: [.white.opacity(0.8), .white.opacity(0.05)],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        ),
-                                        lineWidth: 1.5
-                                    )
-                            }
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .inset(by: 1)
-                                    .stroke(
-                                        LinearGradient(
-                                            colors: [.clear, .black.opacity(0.1)],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        ),
-                                        lineWidth: 1
-                                    )
-                            }
+                            DayCellView(
+                                date: date,
+                                isSelected: isSelected,
+                                status: dayData?.status,
+                                isDayOff: dayData?.isDayOff ?? false,
+                                weekdayName: russianShortWeekdays[(calendar.component(.weekday, from: date) + 5) % 7]
+                            )
                             .onTapGesture {
                                 withAnimation(.snappy) {
                                     selectedDate = date
@@ -152,22 +97,83 @@ struct DayStrip: View {
         if appointments.contains(where: { $0.status == .rescheduled }) { return .rescheduled }
         return .cancelled
     }
+}
+
+struct DayCellView: View {
+    let date: Date
+    let isSelected: Bool
+    let status: AppointmentStatus?
+    let isDayOff: Bool
+    let weekdayName: String
     
-    // ФУНКЦИЯ ДЛЯ ВЫБОРА ЭМОДЗИ
+    var body: some View {
+        let statusColor: Color = {
+            if isDayOff { return .purple }
+            guard let status = status else { return .clear }
+            switch status {
+            case .completed: return .green
+            case .planned: return .yellow
+            case .rescheduled: return .pink
+            case .cancelled, .noShow: return .red
+            }
+        }()
+        
+        let isColored = (status != nil || isDayOff)
+        let textColor: Color = isSelected ? .white : (isColored ? .black.opacity(0.8) : .primary)
+        let secondaryTextColor: Color = isSelected ? .white.opacity(0.8) : (isColored ? .black.opacity(0.6) : .secondary)
+        
+        VStack(spacing: 2) {
+            Text(weekdayName)
+                .font(.caption2)
+                .foregroundStyle(secondaryTextColor)
+            
+            Text(date, format: .dateTime.day())
+                .font(.headline)
+                .foregroundStyle(textColor)
+            
+            if isDayOff {
+                Text("🌴").font(.caption2)
+            } else if let status = status {
+                Text(statusEmoji(status)).font(.caption2)
+            } else {
+                Color.clear.frame(width: 10, height: 10)
+            }
+        }
+        .frame(width: 48, height: 66)
+        .background {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(isSelected ? Color(.darkGray) : (statusColor.opacity(statusColor == .clear ? 0 : 0.2)))
+                .shadow(color: .black.opacity(0.15), radius: 6, x: 0, y: 4)
+        }
+        .overlay(alignment: .top) {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(LinearGradient(colors: [.white.opacity(0.5), .clear], startPoint: .top, endPoint: .center))
+                .frame(height: 20)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(LinearGradient(colors: [.white.opacity(0.8), .white.opacity(0.05)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1.5)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .inset(by: 1)
+                .stroke(LinearGradient(colors: [.clear, .black.opacity(0.1)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
+        }
+    }
+    
     private func statusEmoji(_ status: AppointmentStatus) -> String {
         switch status {
-        case .planned: return "⏳"
-        case .completed: return "✅"
-        case .cancelled: return "❌"
-        case .noShow: return "🚫"
-        case .rescheduled: return "🔄"
+            case .planned: return "⏳"
+            case .completed: return "✅"
+            case .cancelled: return "❌"
+            case .noShow: return "🚫"
+            case .rescheduled: return "🔄"
         }
     }
 }
 
 struct GlassSegmentedPicker: View {
     @Binding var selection: CalendarScale
-    @Namespace private var animation
     
     var body: some View {
         HStack(spacing: 0) {
@@ -179,7 +185,6 @@ struct GlassSegmentedPicker: View {
                     .foregroundStyle(isSelected ? .primary : .secondary)
                     .frame(maxWidth: .infinity)
                     .frame(height: 40)
-                    .zIndex(isSelected ? 1 : 0)
                     .background {
                         if isSelected {
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -207,11 +212,10 @@ struct GlassSegmentedPicker: View {
                                             lineWidth: 1
                                         )
                                 }
-                                .matchedGeometryEffect(id: "selection", in: animation)
                         }
                     }
                     .onTapGesture {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
+                        withAnimation(.easeInOut(duration: 0.2)) {
                             selection = scale
                         }
                     }

@@ -1,6 +1,5 @@
 import SwiftData
 import Foundation
-import Observation
 
 @Model
 final class Client {
@@ -41,7 +40,7 @@ final class Appointment {
     var statusRaw: String
     var note: String
 
-    // ФОТО "ДО" И "ПОСЛЕ" (ХРАНЯТСЯ ВНЕ БАЗЫ, ЧТОБЫ НЕ ТОРМОЗИТЬ)
+    // ФОТО "ДО" И "ПОСЛЕ"
     @Attribute(.externalStorage) var photoBefore: Data?
     @Attribute(.externalStorage) var photoAfter: Data?
 
@@ -102,18 +101,4 @@ final class AppSettings {
     init(salonAddress: String = "г. Москва, ул. Примерная, д. 1") {
         self.salonAddress = salonAddress
     }
-}
-
-enum CalendarScale: String, CaseIterable, Identifiable {
-    case year = "Год"
-    case month = "Месяц"
-    case day = "День"
-    var id: String { rawValue }
-}
-
-@Observable
-final class CalendarState {
-    var scale: CalendarScale = .day
-    var selectedDate: Date = .now
-    let cal = Calendar.current
 }

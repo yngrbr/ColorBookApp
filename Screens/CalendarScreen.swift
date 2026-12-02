@@ -8,14 +8,13 @@ struct CalendarScreen: View {
     @State private var showAddSheet = false
     @State private var appointmentToEdit: Appointment?
     @State private var appointmentToDelete: Appointment?
-    @State private var appointmentForReminder: Appointment? // ДЛЯ ОКНА НАПОМИНАНИЯ
+    @State private var appointmentForReminder: Appointment?
     @State private var showStats = false
     @State private var showSettings = false
     @State private var showClients = false
     @State private var showDayOffAlert = false
     @State private var isLoading = true
     
-    // ДЛЯ ПЕРЕХВАТА УВЕДОМЛЕНИЙ
     @State private var notificationHandler = NotificationHandler.shared
     
     @Query private var allAppointments: [Appointment]
@@ -32,11 +31,13 @@ struct CalendarScreen: View {
         NavigationStack {
             VStack(spacing: 0) {
                 GlassSegmentedPicker(selection: $state.scale)
+                    .frame(height: 60)
+                    .padding(.bottom, 8) // НЕМНОГО УВЕЛИЧИЛИ ОТСТУП
 
                 if state.scale == .day {
                     DayStrip(selectedDate: $state.selectedDate, appointments: allAppointments, allDayOffs: allDayOffs)
-                        .padding(.top, 8)
-                        .padding(.bottom, 8)
+                        .frame(height: 70)
+                        .padding(.bottom, 12) // УВЕЛИЧИЛИ ОТСТУП СНИЗУ
                         .transition(.move(edge: .top).combined(with: .opacity))
                 } else {
                     Spacer().frame(height: 12)
@@ -103,6 +104,22 @@ struct CalendarScreen: View {
                                                         Text("\(NSDecimalNumber(decimal: a.price).intValue) ₽")
                                                             .font(.system(.title3, design: .rounded).weight(.semibold))
                                                             .foregroundStyle(.green.opacity(0.9))
+                                                        
+                                                        // ВОЗВРАЩАЕМ МЕНЮ С ТРЕМЯ ТОЧКАМИ
+                                                        Menu {
+                                                            Button(role: .destructive) {
+                                                                appointmentToDelete = a
+                                                            } label: {
+                                                                Label("Удалить запись", systemImage: "trash")
+                                                            }
+                                                        } label: {
+                                                            Image(systemName: "ellipsis")
+                                                                .font(.caption)
+                                                                .foregroundStyle(.secondary)
+                                                                .padding(4)
+                                                                .background(.ultraThinMaterial, in: Circle())
+                                                        }
+                                                        .buttonStyle(.plain)
                                                     }
                                                     
                                                     HStack(spacing: 12) {
@@ -249,7 +266,6 @@ struct CalendarScreen: View {
             .sheet(isPresented: $showSettings) { SettingsView() }
             .sheet(isPresented: $showClients) { ClientsScreen() }
             
-            // ОКНО ДЛЯ НАПОМИНАНИЯ КЛИЕНТУ (ПРИ НАЖАТИИ НА УВЕДОМЛЕНИЕ)
             .sheet(item: $appointmentForReminder) { appointment in
                 ReminderShareView(appointment: appointment)
             }
@@ -280,12 +296,11 @@ struct CalendarScreen: View {
             }
             
             .onAppear {
-                // ПРОВЕРКА НА ОТЛОЖЕННОЕ УВЕДОМЛЕНИЕ ПРИ ЗАПУСКЕ
                 if let id = notificationHandler.pendingAppointmentID {
                     if let appointment = allAppointments.first(where: { String(describing: $0.id) == id }) {
                         appointmentForReminder = appointment
                     }
-                    notificationHandler.pendingAppointmentID = nil // Сбрасываем
+                    notificationHandler.pendingAppointmentID = nil
                 }
                 
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
@@ -341,8 +356,19 @@ struct CalendarScreen: View {
     }
     
     private func call(_ phone: String) {
-        let cleanPhone = phone.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
-        if let url = URL(string: "tel://\(cleanPhone)") {
+        let allowedCharacters = CharacterSet(charactersIn: "+0123456789")
+        let cleanPhone = phone.components(separatedBy: allowedCharacters.inverted).joined()
+        
+        var finalPhone = cleanPhone
+        if !finalPhone.hasPrefix("+") {
+            if finalPhone.hasPrefix("7") || finalPhone.hasPrefix("8") {
+                finalPhone = "+7" + finalPhone.dropFirst()
+            } else {
+                finalPhone = "+" + finalPhone
+            }
+        }
+        
+        if let url = URL(string: "tel://\(finalPhone)") {
             UIApplication.shared.open(url)
         }
     }

@@ -2,9 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleGetInfoString</key>
-    <string></string>
-    <key>CFBundleDisplayName</key>
-    <string>Дневник мастера</string>
+	<key>CFBundleGetInfoString</key>
+	<string></string>
+	<key>CFBundleDisplayName</key>
+	<string>Дневник мастера</string>
+	<key>NSCalendarsWriteOnlyAccessUsageDescription</key>
+	<string>ColorBook добавляет ваши записи в календарь, чтобы вы не забыли о визитах.</string>
 </dict>
 </plist>

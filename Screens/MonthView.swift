@@ -6,119 +6,242 @@ struct MonthView: View {
     @Binding var scale: CalendarScale
     let allAppointments: [Appointment]
     let allDayOffs: [DayOff]
-
+    
     private let calendar = Calendar.current
-    private let daysOfWeek = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 7)
-
-    private var russianMonthFormatter: DateFormatter {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "ru_RU")
-        formatter.dateFormat = "LLLL yyyy"
-        return formatter
-    }
-
+    private let columns = Array(repeating: GridItem(.flexible()), count: 7)
+    
+    @State private var showMonthPicker = false
+    
     var body: some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                Text(russianMonthFormatter.string(from: selectedDate).capitalized)
-                    .font(.headline)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal)
+        VStack {
+            // ЗАГОЛОВОК С МЕСЯЦЕМ И СТРЕЛОЧКАМИ
+            HStack {
+                Button {
+                    changeMonth(by: -1)
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(.blue)
+                        .padding(8)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
                 
-                HStack(spacing: 8) {
-                    ForEach(daysOfWeek, id: \.self) { day in
-                        Text(day)
-                            .font(.caption2)
+                Spacer()
+                
+                Button {
+                    showMonthPicker = true
+                } label: {
+                    HStack(spacing: 4) {
+                        // Название месяца с большой буквы
+                        Text(selectedDate.formatted(.dateTime.month(.wide).year().locale(Locale(identifier: "ru_RU"))).capitalized)
+                            .font(.system(.title2, design: .rounded).weight(.bold))
+                            .foregroundStyle(.primary)
+                        Image(systemName: "chevron.down")
+                            .font(.caption)
                             .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity)
                     }
                 }
-                .padding(.horizontal)
-
-                LazyVGrid(columns: columns, spacing: 12) {
-                    ForEach(0..<firstWeekdayOffset, id: \.self) { _ in
-                        Color.clear.frame(height: 50)
-                    }
-
-                    ForEach(daysInMonth, id: \.self) { date in
-                        let isSelected = calendar.isDate(date, inSameDayAs: selectedDate)
-                        let isToday = calendar.isDateInToday(date)
-                        
-                        let dayAppointments = allAppointments.filter { calendar.isDate($0.startDate, inSameDayAs: date) }
-                        let isDayOff = allDayOffs.contains { calendar.isDate($0.date, inSameDayAs: date) }
-                        let dominantStatus = getDominantStatus(dayAppointments)
-                        
-                        // ЦВЕТА: ВЫХОДНОЙ ФИОЛЕТОВЫЙ, ПЕРЕНЕСЕНО РОЗОВЫЙ
-                        let statusColor: Color = {
-                            if isDayOff { return .purple }
-                            guard let status = dominantStatus else { return .clear }
-                            switch status {
-                            case .completed: return .green
-                            case .planned: return .yellow
-                            case .rescheduled: return .pink
-                            case .cancelled, .noShow: return .red
-                            }
-                        }()
-                        
-                        let selectedBgColor = Color(.darkGray)
-
-                        Button {
-                            selectedDate = date
-                            withAnimation { scale = .day }
-                        } label: {
-                            VStack(spacing: 4) {
-                                Text(date, format: .dateTime.day())
-                                    .font(.system(.body, design: .rounded))
-                                    .fontWeight(isSelected || isToday ? .bold : .regular)
-                                    .foregroundStyle(isSelected ? .white : (isDayOff ? .black.opacity(0.8) : (dominantStatus != nil ? .black.opacity(0.8) : (isToday ? .blue : .primary))))
-
-                                Circle()
-                                    .fill(isSelected ? .white : statusColor)
-                                    .frame(width: 5, height: 5)
-                            }
-                            .frame(height: 50)
-                            .frame(maxWidth: .infinity)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(isSelected ? selectedBgColor : (statusColor.opacity(statusColor == .clear ? 0 : 0.2)))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .stroke(isToday && !isSelected ? Color.blue : (isSelected ? Color.clear : (statusColor.opacity(statusColor == .clear ? 0 : 0.3))), lineWidth: 1)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
+                .buttonStyle(.plain)
+                
+                Spacer()
+                
+                Button {
+                    changeMonth(by: 1)
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(.blue)
+                        .padding(8)
+                        .background(.ultraThinMaterial, in: Circle())
                 }
-                .padding(.horizontal)
             }
+            .padding(.horizontal)
             .padding(.top, 8)
+            .padding(.bottom, 4)
+            
+            // Дни недели
+            HStack {
+                ForEach(["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"], id: \.self) { day in
+                    Text(day)
+                        .font(.system(.caption, design: .rounded))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .padding(.horizontal)
+            
+            // Сетка дней
+            LazyVGrid(columns: columns, spacing: 8) {
+                ForEach(0..<firstWeekdayOffset, id: \.self) { _ in
+                    Color.clear.frame(height: 44)
+                }
+                
+                ForEach(daysInMonth, id: \.self) { date in
+                    DayCell(
+                        date: date,
+                        isSelected: calendar.isDate(date, inSameDayAs: selectedDate),
+                        isToday: calendar.isDateInToday(date),
+                        appointments: appointmentsForDate(date),
+                        isDayOff: isDayOff(date)
+                    )
+                    .onTapGesture {
+                        selectedDate = date
+                        scale = .day
+                    }
+                }
+            }
+            .padding(.horizontal)
+            
+            Spacer()
         }
+        // Жест свайпа для смены месяца
+        .gesture(
+            DragGesture()
+                .onEnded { value in
+                    if value.translation.width > 50 {
+                        changeMonth(by: -1)
+                    } else if value.translation.width < -50 {
+                        changeMonth(by: 1)
+                    }
+                }
+        )
+        // Окно выбора месяца и года
+        .sheet(isPresented: $showMonthPicker) {
+            MonthYearPickerSheet(selectedDate: $selectedDate, isPresented: $showMonthPicker)
+                .presentationDetents([.height(350)])
+        }
+        .environment(\.locale, Locale(identifier: "ru_RU"))
     }
-
+    
     private var firstWeekdayOffset: Int {
-        let components = calendar.dateComponents([.year, .month], from: selectedDate)
-        guard let firstOfMonth = calendar.date(from: components) else { return 0 }
+        let firstOfMonth = calendar.date(from: calendar.dateComponents([.year, .month], from: selectedDate))!
         let weekday = calendar.component(.weekday, from: firstOfMonth)
         return (weekday + 5) % 7
     }
-
+    
     private var daysInMonth: [Date] {
-        guard let range = calendar.range(of: .day, in: .month, for: selectedDate),
-              let firstOfMonth = calendar.date(from: calendar.dateComponents([.year, .month], from: selectedDate))
-        else { return [] }
-
+        guard let range = calendar.range(of: .day, in: .month, for: selectedDate) else { return [] }
+        let firstOfMonth = calendar.date(from: calendar.dateComponents([.year, .month], from: selectedDate))!
         return range.compactMap { day -> Date? in
             calendar.date(byAdding: .day, value: day - 1, to: firstOfMonth)
         }
     }
     
-    private func getDominantStatus(_ appointments: [Appointment]) -> AppointmentStatus? {
-        if appointments.isEmpty { return nil }
-        if appointments.contains(where: { $0.status == .completed }) { return .completed }
-        if appointments.contains(where: { $0.status == .planned }) { return .planned }
-        if appointments.contains(where: { $0.status == .rescheduled }) { return .rescheduled }
-        return .cancelled
+    private func appointmentsForDate(_ date: Date) -> [Appointment] {
+        let start = calendar.startOfDay(for: date)
+        let end = calendar.date(byAdding: .day, value: 1, to: start)!
+        return allAppointments.filter { $0.startDate >= start && $0.startDate < end }
+    }
+    
+    private func isDayOff(_ date: Date) -> Bool {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        let str = formatter.string(from: date)
+        return allDayOffs.contains { $0.dateString == str }
+    }
+    
+    private func changeMonth(by value: Int) {
+        if let newDate = calendar.date(byAdding: .month, value: value, to: selectedDate) {
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
+                selectedDate = newDate
+            }
+        }
+    }
+}
+
+// ЯЧЕЙКА ДНЯ
+struct DayCell: View {
+    let date: Date
+    let isSelected: Bool
+    let isToday: Bool
+    let appointments: [Appointment]
+    let isDayOff: Bool
+    
+    var body: some View {
+        VStack(spacing: 4) {
+            Text("\(Calendar.current.component(.day, from: date))")
+                .font(.system(.body, design: .rounded).weight(isToday ? .bold : .regular))
+                .foregroundStyle(isSelected ? .white : (isToday ? .blue : .primary))
+            
+            HStack(spacing: 2) {
+                if appointments.count > 0 {
+                    Circle().fill(isSelected ? .white : .green).frame(width: 4, height: 4)
+                }
+                if isDayOff {
+                    Circle().fill(isSelected ? .white : .purple).frame(width: 4, height: 4)
+                }
+            }
+            .frame(height: 4)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 44)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(isSelected ? Color.blue : (isToday ? Color.blue.opacity(0.1) : Color.clear))
+        )
+    }
+}
+
+// ВЬЮ ВЫБОРА МЕСЯЦА И ГОДА
+struct MonthYearPickerSheet: View {
+    @Binding var selectedDate: Date
+    @Binding var isPresented: Bool
+    
+    @State private var selectedMonth: Int
+    @State private var selectedYear: Int
+    
+    private let calendar = Calendar.current
+    private let months = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"]
+    
+    init(selectedDate: Binding<Date>, isPresented: Binding<Bool>) {
+        self._selectedDate = selectedDate
+        self._isPresented = isPresented
+        
+        let components = Calendar.current.dateComponents([.year, .month], from: selectedDate.wrappedValue)
+        self._selectedMonth = State(initialValue: (components.month ?? 1) - 1)
+        self._selectedYear = State(initialValue: components.year ?? 2026)
+    }
+    
+    var body: some View {
+        NavigationStack {
+            HStack {
+                Picker("Месяц", selection: $selectedMonth) {
+                    ForEach(0..<12) { index in
+                        Text(months[index]).tag(index)
+                    }
+                }
+                .pickerStyle(.wheel)
+                .frame(maxWidth: .infinity)
+                
+                Picker("Год", selection: $selectedYear) {
+                    ForEach(2020...2030, id: \.self) { year in
+                        Text("\(year)").tag(year)
+                    }
+                }
+                .pickerStyle(.wheel)
+                .frame(maxWidth: .infinity)
+            }
+            .padding()
+            .navigationTitle("Выберите месяц")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Отмена") { isPresented = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Готово") {
+                        var components = calendar.dateComponents([.year, .month], from: selectedDate)
+                        components.month = selectedMonth + 1
+                        components.year = selectedYear
+                        
+                        if let newDate = calendar.date(from: components) {
+                            selectedDate = newDate
+                        }
+                        isPresented = false
+                    }
+                    .font(.headline)
+                }
+            }
+        }
     }
 }

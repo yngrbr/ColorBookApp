@@ -2,369 +2,389 @@ import SwiftUI
 import SwiftData
 import Charts
 
-enum StatsPeriod: String, CaseIterable {
-    case month = "Месяц"
-    case year = "Год"
-    case custom = "Свой"
+enum StatsPeriod: Equatable {
+    case month(Date)
+    case year(Date)
+    case custom(Date, Date)
+
+    func range(calendar: Calendar = .current) -> (start: Date, end: Date) {
+        switch self {
+        case .month(let d):
+            let start = calendar.date(from: calendar.dateComponents([.year, .month], from: d))!
+            let end = calendar.date(byAdding: .month, value: 1, to: start)!
+            return (start, end)
+        case .year(let d):
+            let start = calendar.date(from: calendar.dateComponents([.year], from: d))!
+            let end = calendar.date(byAdding: .year, value: 1, to: start)!
+            return (start, end)
+        case .custom(let s, let e):
+            let start = calendar.startOfDay(for: s)
+            let end = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: e))!
+            return (start, end)
+        }
+    }
+}
+
+struct StatsSummary {
+    var totalIncome: Decimal = 0
+    var totalMaterialCost: Decimal = 0
+    var netProfit: Decimal = 0
+    var appointmentsCount: Int = 0
+    var completedCount: Int = 0
+    var cancelledCount: Int = 0
+    var averageCheck: Decimal = 0
+    var averageDurationMinutes: Double = 0
+    var byDay: [Date: Decimal] = [:]
+    var topClients: [(Client, Decimal)] = []
+    var topBrands: [(String, Int)] = []
+    var topWeekdays: [(String, Int)] = []
+}
+
+func computeStats(appointments: [Appointment], in period: StatsPeriod, calendar: Calendar = .current) -> StatsSummary {
+    let (start, end) = period.range(calendar: calendar)
+    let inRange = appointments.filter { $0.startDate >= start && $0.startDate < end }
+
+    var s = StatsSummary()
+    s.appointmentsCount = inRange.count
+    s.completedCount = inRange.filter { $0.status == .completed }.count
+    s.cancelledCount = inRange.filter { $0.status == .cancelled || $0.status == .noShow }.count
+
+    let completed = inRange.filter { $0.status == .completed }
+    s.totalIncome = completed.reduce(0) { $0 + $1.price }
+    s.totalMaterialCost = completed.reduce(0) { $0 + $1.materialCost }
+    s.netProfit = s.totalIncome - s.totalMaterialCost
+    s.averageCheck = completed.isEmpty ? 0 : s.totalIncome / Decimal(completed.count)
+
+    let totalMinutes = completed.reduce(0.0) { $0 + $1.endDate.timeIntervalSince($1.startDate) / 60 }
+    s.averageDurationMinutes = completed.isEmpty ? 0 : totalMinutes / Double(completed.count)
+
+    for a in completed {
+        let day = calendar.startOfDay(for: a.startDate)
+        s.byDay[day, default: 0] += a.price
+    }
+
+    let byClient = Dictionary(grouping: completed) { $0.client?.persistentModelID }
+    s.topClients = byClient.compactMap { _, items -> (Client, Decimal)? in
+        guard let c = items.first?.client else { return nil }
+        return (c, items.reduce(0) { $0 + $1.price })
+    }.sorted { $0.1 > $1.1 }.prefix(5).map { $0 }
+
+    let brands = completed.compactMap { $0.formula?.brand }.filter { !$0.isEmpty }
+    s.topBrands = Dictionary(grouping: brands, by: { $0 })
+        .map { ($0.key, $0.value.count) }
+        .sorted { $0.1 > $1.1 }
+        .prefix(5).map { $0 }
+        
+    let weekdays = completed.map { $0.startDate }
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "ru_RU")
+    formatter.dateFormat = "EEEE"
+    let weekdayCounts = Dictionary(grouping: weekdays) { formatter.string(from: $0).capitalized }
+    s.topWeekdays = weekdayCounts.map { ($0.key, $0.value.count) }.sorted { $0.1 > $1.1 }
+
+    return s
 }
 
 struct StatsScreen: View {
+    @Query private var appointments: [Appointment]
     @Environment(\.dismiss) private var dismiss
-    @Query private var allAppointments: [Appointment]
+
+    @State private var periodKind: Int = 0
+    @State private var selectedDate = Date()
     
-    @State private var period: StatsPeriod = .month
-    @State private var referenceDate = Date.now
-    
-    @State private var customStart = Calendar.current.date(byAdding: .month, value: -1, to: Date()) ?? Date()
-    @State private var customEnd = Date()
-    @State private var showCustomPicker = false
+    @State private var showMonthPicker = false
+    @State private var showYearPicker = false
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    // 1. Переключатель периода
-                    Picker("Период", selection: $period) {
-                        ForEach(StatsPeriod.allCases, id: \.self) { p in
-                            Text(p.rawValue).tag(p)
+            ZStack {
+                // Красивый фон на весь экран (как в календаре)
+                MeshBackground().ignoresSafeArea()
+                
+                ScrollView {
+                    VStack(spacing: 20) {
+                        // 1. ПЕРЕКЛЮЧАТЕЛЬ
+                        Picker("Период", selection: $periodKind) {
+                            Text("Месяц").tag(0)
+                            Text("Год").tag(1)
                         }
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal)
-                    .onChange(of: period) { _, newValue in
-                        if newValue == .custom {
-                            showCustomPicker = true
-                        }
-                    }
-
-                    // 2. Навигация по датам
-                    if period != .custom {
-                        HStack {
-                            Button { shiftDate(-1) } label: { Image(systemName: "chevron.left").padding() }
-                            Spacer()
-                            Text(periodLabel).font(.headline)
-                            Spacer()
-                            Button { shiftDate(1) } label: { Image(systemName: "chevron.right").padding() }
-                        }
+                        .pickerStyle(.segmented)
                         .padding(.horizontal)
-                    } else {
-                        Text(periodLabel).font(.headline).padding(.top, 4)
-                    }
 
-                    // 3. Главные плитки (Деньги)
-                    HStack(spacing: 12) {
-                        SummaryTile(icon: "banknote", title: "Доход", value: "\(NSDecimalNumber(decimal: stats.income).intValue) ₽", tint: .blue)
-                        SummaryTile(icon: "cart", title: "Расходники", value: "\(NSDecimalNumber(decimal: stats.materials).intValue) ₽", tint: .orange)
-                    }
-                    .padding(.horizontal)
-
-                    HStack(spacing: 12) {
-                        SummaryTile(icon: "chart.line.uptrend.xyaxis", title: "Чистый доход", value: "\(NSDecimalNumber(decimal: stats.netProfit).intValue) ₽", tint: .green)
-                        SummaryTile(icon: "clock", title: "Время работы", value: "\(stats.workHours) ч", tint: .purple)
-                    }
-                    .padding(.horizontal)
-
-                    HStack(spacing: 12) {
-                        SummaryTile(icon: "tag", title: "Средний чек", value: "\(NSDecimalNumber(decimal: stats.averageCheck).intValue) ₽", tint: .pink)
-                        SummaryTile(icon: "speedometer", title: "Прибыль/час", value: "\(NSDecimalNumber(decimal: stats.profitPerHour).intValue) ₽", tint: .teal)
-                    }
-                    .padding(.horizontal)
-
-                    // 4. Сравнение с прошлым периодом
-                    if stats.previousIncome > 0 {
-                        let diff = stats.income - stats.previousIncome
-                        let isPositive = diff >= 0
+                        // 2. ЗАГОЛОВОК
                         HStack {
-                            Image(systemName: isPositive ? "arrow.up.right.circle.fill" : "arrow.down.right.circle.fill")
-                                .foregroundStyle(isPositive ? .green : .red)
-                            Text(isPositive ? "Рост на" : "Падение на")
-                                .font(.subheadline)
-                            Text("\(NSDecimalNumber(decimal: abs(diff)).intValue) ₽")
-                                .font(.subheadline.bold())
-                                .foregroundStyle(isPositive ? .green : .red)
-                            Text("к прошлому периоду")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal)
-                    }
-
-                    // 5. Статусы записей
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Статусы записей").font(.headline)
-                        HStack {
-                            StatusRow(title: "Выполнено", count: stats.completedCount, color: .green)
+                            Button { shiftPeriod(-1) } label: {
+                                Image(systemName: "chevron.left").font(.system(size: 16, weight: .bold)).foregroundStyle(.blue).padding(8).background(.ultraThinMaterial, in: Circle())
+                            }
                             Spacer()
-                            StatusRow(title: "Запланировано", count: stats.plannedCount, color: .blue)
-                        }
-                        HStack {
-                            StatusRow(title: "Перенесено", count: stats.rescheduledCount, color: .orange)
-                            Spacer()
-                            StatusRow(title: "Отменено/Не пришёл", count: stats.cancelledCount + stats.noShowCount, color: .red)
-                        }
-                    }
-                    .padding()
-                    .background(RoundedRectangle(cornerRadius: 20).fill(.ultraThinMaterial))
-                    .padding(.horizontal)
-
-                    // 6. Топ-3 Клиентов (за год)
-                    if !stats.topClients.isEmpty {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text("Топ клиентов (за год)").font(.headline)
-                            ForEach(stats.topClients, id: \.name) { client in
-                                HStack {
-                                    Text(client.name)
-                                    Spacer()
-                                    Text("\(NSDecimalNumber(decimal: client.amount).intValue) ₽")
-                                        .foregroundStyle(.green)
-                                        .bold()
+                            Button {
+                                if periodKind == 0 { showMonthPicker = true } else { showYearPicker = true }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    let text = periodKind == 0
+                                        ? selectedDate.formatted(.dateTime.month(.wide).year().locale(Locale(identifier: "ru_RU"))).capitalized
+                                        : selectedDate.formatted(.dateTime.year().locale(Locale(identifier: "ru_RU")))
+                                    
+                                    Text(text).font(.system(.headline, design: .rounded)).foregroundStyle(.primary)
+                                    Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.secondary)
                                 }
+                            }.buttonStyle(.plain)
+                            Spacer()
+                            Button { shiftPeriod(1) } label: {
+                                Image(systemName: "chevron.right").font(.system(size: 16, weight: .bold)).foregroundStyle(.blue).padding(8).background(.ultraThinMaterial, in: Circle())
                             }
                         }
-                        .padding()
-                        .background(RoundedRectangle(cornerRadius: 20).fill(.ultraThinMaterial))
                         .padding(.horizontal)
-                    }
 
-                    // 7. Топ-3 Брендов (за 3 месяца)
-                    if !stats.topBrands.isEmpty {
+                        let currentPeriod: StatsPeriod = periodKind == 0 ? .month(selectedDate) : .year(selectedDate)
+                        let stats = computeStats(appointments: appointments, in: currentPeriod)
+
+                        // 3. ГЛАВНЫЕ ЦИФРЫ (Красивые карточки с пастельными цветами)
+                        HStack(spacing: 12) {
+                            StatCard(icon: "banknote.fill", title: "Доход", value: formatMoney(stats.totalIncome), color: Color(red: 0.2, green: 0.8, blue: 0.5))
+                            StatCard(icon: "chart.line.uptrend.xyaxis", title: "Средний чек", value: formatMoney(stats.averageCheck), color: Color(red: 0.3, green: 0.6, blue: 1.0))
+                        }
+                        .padding(.horizontal)
+                        
+                        HStack(spacing: 12) {
+                            StatCard(icon: "arrow.up.right.circle.fill", title: "Чистая прибыль", value: formatMoney(stats.netProfit), color: Color(red: 0.4, green: 0.8, blue: 0.8))
+                            StatCard(icon: "cart.fill", title: "Расходники", value: formatMoney(stats.totalMaterialCost), color: Color(red: 1.0, green: 0.6, blue: 0.4))
+                        }
+                        .padding(.horizontal)
+
+                        HStack(spacing: 12) {
+                            StatCard(icon: "clock.fill", title: "Ср. длительность", value: "\(Int(stats.averageDurationMinutes)) мин", color: Color(red: 0.7, green: 0.5, blue: 1.0))
+                            StatCard(icon: "checkmark.circle.fill", title: "Выполнено", value: "\(stats.completedCount) / \(stats.appointmentsCount)", color: Color(red: 0.2, green: 0.7, blue: 0.8))
+                        }
+                        .padding(.horizontal)
+
+                        // 4. ГРАФИК
                         VStack(alignment: .leading, spacing: 12) {
-                            Text("Топ брендов краски (3 мес.)").font(.headline)
-                            ForEach(stats.topBrands, id: \.name) { brand in
-                                HStack {
-                                    Text(brand.name)
-                                    Spacer()
-                                    Text("\(brand.count) раз")
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
+                            Text("Доход по дням").font(.system(.title3, design: .rounded).weight(.bold)).padding(.horizontal)
+                            
+                            IncomeChartView(data: stats.byDay, periodType: periodKind)
+                                .frame(height: 220)
+                                .padding(16)
+                                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                                .padding(.horizontal)
                         }
-                        .padding()
-                        .background(RoundedRectangle(cornerRadius: 20).fill(.ultraThinMaterial))
-                        .padding(.horizontal)
-                    }
 
-                    // 8. График
-                    if !stats.dailyData.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Динамика дохода").font(.headline)
-                            Chart(stats.dailyData, id: \.date) { item in
-                                BarMark(
-                                    x: .value("Дата", item.date, unit: period == .year ? .month : .day),
-                                    y: .value("Доход", item.amount)
-                                )
-                                .foregroundStyle(Color.blue.gradient)
-                                .cornerRadius(4)
-                            }
-                            .frame(height: 200)
+                        // 5. ТОПЫ (Красивые списки с подложками)
+                        if !stats.topWeekdays.isEmpty {
+                            StatsListView(title: "Самые загруженные дни", items: stats.topWeekdays.map { ($0.0, "\($0.1) визитов") }, color: .blue)
                         }
-                        .padding()
-                        .background(RoundedRectangle(cornerRadius: 20).fill(.ultraThinMaterial))
-                        .padding(.horizontal)
+                        
+                        if !stats.topClients.isEmpty {
+                            StatsListView(title: "Топ клиентов", items: stats.topClients.map { ($0.0.name, formatMoney($0.1)) }, color: .green)
+                        }
+                        
+                        if !stats.topBrands.isEmpty {
+                            StatsListView(title: "Топ брендов", items: stats.topBrands.map { ($0.0, "\($0.1) раз") }, color: .purple)
+                        }
                     }
+                    .padding(.vertical)
                 }
-                .padding(.vertical)
             }
-            .background(MeshBackground())
             .navigationTitle("Статистика")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    if let url = ExportManager.exportAppointmentsCSV(appointments: filteredAppointments) {
-                        ShareLink(item: url) {
-                            Image(systemName: "square.and.arrow.up")
-                                .foregroundStyle(.primary)
-                        }
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .cancellationAction) {
                     Button("Закрыть") { dismiss() }
                 }
             }
-            .sheet(isPresented: $showCustomPicker) {
-                CustomDatePicker(start: $customStart, end: $customEnd)
-                    .presentationDetents([.height(300)])
+            .environment(\.locale, Locale(identifier: "ru_RU"))
+            .sheet(isPresented: $showMonthPicker) {
+                StatsMonthPicker(selectedDate: $selectedDate, isPresented: $showMonthPicker).presentationDetents([.height(300)])
+            }
+            .sheet(isPresented: $showYearPicker) {
+                StatsYearPicker(selectedDate: $selectedDate, isPresented: $showYearPicker).presentationDetents([.height(300)])
             }
         }
-    }
-
-    private var periodLabel: String {
-        if period == .custom {
-            return "\(customStart.formatted(.dateTime.day().month())) – \(customEnd.formatted(.dateTime.day().month()))"
-        } else if period == .month {
-            return referenceDate.formatted(.dateTime.month(.wide).year())
-        } else {
-            return referenceDate.formatted(.dateTime.year())
-        }
-    }
-
-    private func shiftDate(_ direction: Int) {
-        let comp: Calendar.Component = period == .month ? .month : .year
-        if let newDate = Calendar.current.date(byAdding: comp, value: direction, to: referenceDate) {
-            referenceDate = newDate
-        }
-    }
-
-    private var stats: StatsResult {
-        computeStats(period: period, refDate: referenceDate, customStart: customStart, customEnd: customEnd, all: allAppointments)
     }
     
-    // ФИЛЬТРОВАННЫЕ ЗАПИСИ ДЛЯ ЭКСПОРТА
-    private var filteredAppointments: [Appointment] {
-        let cal = Calendar.current
-        var start: Date
-        var end: Date
-        
-        switch period {
-        case .month:
-            start = cal.date(from: cal.dateComponents([.year, .month], from: referenceDate))!
-            end = cal.date(byAdding: .month, value: 1, to: start)!
-        case .year:
-            start = cal.date(from: cal.dateComponents([.year], from: referenceDate))!
-            end = cal.date(byAdding: .year, value: 1, to: start)!
-        case .custom:
-            start = cal.startOfDay(for: customStart)
-            end = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: customEnd))!
+    private func shiftPeriod(_ direction: Int) {
+        let calendar = Calendar.current
+        let component: Calendar.Component = periodKind == 0 ? .month : .year
+        if let newDate = calendar.date(byAdding: component, value: direction, to: selectedDate) {
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { selectedDate = newDate }
         }
-        
-        return allAppointments.filter { $0.startDate >= start && $0.startDate < end }
+    }
+    
+    private func formatMoney(_ value: Decimal) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .currency
+        formatter.currencyCode = "RUB"
+        formatter.maximumFractionDigits = 0
+        return formatter.string(from: NSDecimalNumber(decimal: value)) ?? "0 ₽"
     }
 }
 
-// Вспомогательные вью
-struct StatusRow: View {
+// --- КРАСИВАЯ КАРТОЧКА (ЗАМЕНА SummaryTile) ---
+struct StatCard: View {
+    let icon: String
     let title: String
-    let count: Int
+    let value: String
     let color: Color
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 4) {
-                Circle().fill(color).frame(width: 8, height: 8)
-                Text(title).font(.caption).foregroundStyle(.secondary)
-            }
-            Text("\(count)").font(.title3.bold())
+        VStack(alignment: .leading, spacing: 10) {
+            Image(systemName: icon)
+                .font(.title2)
+                .foregroundStyle(color)
+            
+            Text(value)
+                .font(.system(size: 24, weight: .bold, design: .rounded))
+                .foregroundStyle(.primary)
+                .minimumScaleFactor(0.7)
+                .lineLimit(1)
+            
+            Text(title)
+                .font(.system(.caption, design: .rounded).weight(.medium))
+                .foregroundStyle(.secondary)
         }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .shadow(color: color.opacity(0.15), radius: 10, x: 0, y: 5)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(color.opacity(0.3), lineWidth: 1)
+        )
     }
 }
 
-struct CustomDatePicker: View {
-    @Environment(\.dismiss) var dismiss
-    @Binding var start: Date
-    @Binding var end: Date
+// --- КРАСИВЫЙ СПИСОК (ЗАМЕНА TopListView) ---
+struct StatsListView: View {
+    let title: String
+    let items: [(String, String)]
+    let color: Color
+
     var body: some View {
-        NavigationStack {
-            Form {
-                DatePicker("С", selection: $start, displayedComponents: .date)
-                DatePicker("По", selection: $end, in: start..., displayedComponents: .date)
-            }
-            .navigationTitle("Свой период")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Готово") { dismiss() }
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title)
+                .font(.system(.title3, design: .rounded).weight(.bold))
+                .padding(.horizontal)
+            
+            VStack(spacing: 8) {
+                ForEach(items, id: \.0) { name, value in
+                    HStack {
+                        Text(name)
+                            .font(.system(.body, design: .rounded).weight(.medium))
+                        Spacer()
+                        Text(value)
+                            .font(.system(.body, design: .rounded).weight(.bold))
+                            .foregroundStyle(color)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
             }
+            .padding(.horizontal)
         }
     }
 }
 
-// Модель подсчета
-struct StatsResult {
-    var income: Decimal = 0
-    var materials: Decimal = 0
-    var netProfit: Decimal { income - materials }
-    var workHours: Int = 0
+// ПИКЕРЫ И ГРАФИК
+struct StatsMonthPicker: View {
+    @Binding var selectedDate: Date
+    @Binding var isPresented: Bool
+    @State private var month: Int
+    @State private var year: Int
+    private let months = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"]
     
-    var previousIncome: Decimal = 0
-    var averageCheck: Decimal { completedCount > 0 ? income / Decimal(completedCount) : 0 }
-    var profitPerHour: Decimal { workHours > 0 ? netProfit / Decimal(workHours) : 0 }
-    var topClients: [(name: String, amount: Decimal)] = []
-    var topBrands: [(name: String, count: Int)] = []
-    
-    var completedCount: Int = 0
-    var plannedCount: Int = 0
-    var rescheduledCount: Int = 0
-    var cancelledCount: Int = 0
-    var noShowCount: Int = 0
-    
-    var dailyData: [(date: Date, amount: Double)] = []
-}
-
-func computeStats(period: StatsPeriod, refDate: Date, customStart: Date, customEnd: Date, all: [Appointment]) -> StatsResult {
-    let cal = Calendar.current
-    var start: Date
-    var end: Date
-    var prevStart: Date
-    var prevEnd: Date
-    
-    switch period {
-    case .month:
-        start = cal.date(from: cal.dateComponents([.year, .month], from: refDate))!
-        end = cal.date(byAdding: .month, value: 1, to: start)!
-        prevStart = cal.date(byAdding: .month, value: -1, to: start)!
-        prevEnd = start
-    case .year:
-        start = cal.date(from: cal.dateComponents([.year], from: refDate))!
-        end = cal.date(byAdding: .year, value: 1, to: start)!
-        prevStart = cal.date(byAdding: .year, value: -1, to: start)!
-        prevEnd = start
-    case .custom:
-        start = cal.startOfDay(for: customStart)
-        end = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: customEnd))!
-        let days = cal.dateComponents([.day], from: start, to: end).day ?? 1
-        prevStart = cal.date(byAdding: .day, value: -days, to: start)!
-        prevEnd = start
+    init(selectedDate: Binding<Date>, isPresented: Binding<Bool>) {
+        self._selectedDate = selectedDate
+        self._isPresented = isPresented
+        let comp = Calendar.current.dateComponents([.year, .month], from: selectedDate.wrappedValue)
+        self._month = State(initialValue: (comp.month ?? 1) - 1)
+        self._year = State(initialValue: comp.year ?? 2026)
     }
     
-    let filtered = all.filter { $0.startDate >= start && $0.startDate < end }
-    let prevFiltered = all.filter { $0.startDate >= prevStart && $0.startDate < prevEnd }
-    
-    var res = StatsResult()
-    res.previousIncome = prevFiltered.filter { $0.status == .completed }.reduce(0) { $0 + $1.price }
-    
-    for a in filtered {
-        switch a.status {
-        case .completed:
-            res.completedCount += 1
-            res.income += a.price
-            res.materials += a.materialCost
-            let diff = a.endDate.timeIntervalSince(a.startDate)
-            res.workHours += Int(diff / 3600)
-        case .planned: res.plannedCount += 1
-        case .rescheduled: res.rescheduledCount += 1
-        case .cancelled: res.cancelledCount += 1
-        case .noShow: res.noShowCount += 1
+    var body: some View {
+        NavigationStack {
+            HStack {
+                Picker("Месяц", selection: $month) {
+                    ForEach(0..<12) { i in Text(months[i]).tag(i) }
+                }.pickerStyle(.wheel)
+                Picker("Год", selection: $year) {
+                    ForEach(2020...2030, id: \.self) { y in Text("\(y)").tag(y) }
+                }.pickerStyle(.wheel)
+            }
+            .navigationTitle("Выберите месяц")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Готово") {
+                        var comp = Calendar.current.dateComponents([.year, .month], from: selectedDate)
+                        comp.month = month + 1
+                        comp.year = year
+                        if let d = Calendar.current.date(from: comp) { selectedDate = d }
+                        isPresented = false
+                    }
+                }
+                ToolbarItem(placement: .cancellationAction) { Button("Отмена") { isPresented = false } }
+            }
         }
     }
-    
-    let completed = filtered.filter { $0.status == .completed }
-    
-    // --- ТОП-3 КЛИЕНТОВ ЗА ГОД ---
-    let yearStart = cal.date(from: cal.dateComponents([.year], from: refDate))!
-    let yearEnd = cal.date(byAdding: .year, value: 1, to: yearStart)!
-    let yearCompleted = all.filter { $0.startDate >= yearStart && $0.startDate < yearEnd && $0.status == .completed }
-    
-    let clientGroup = Dictionary(grouping: yearCompleted) { $0.client?.name ?? "Без имени" }
-    res.topClients = clientGroup.map { (name, appts) in
-        (name, appts.reduce(0) { $0 + $1.price })
-    }.sorted { $0.1 > $1.1 }.prefix(3).map { $0 }
-    
-    // --- ТОП-3 БРЕНДОВ ЗА ПОСЛЕДНИЕ 3 МЕСЯЦА ---
-    let threeMonthsAgo = cal.date(byAdding: .month, value: -3, to: Date())!
-    let recentCompleted = all.filter { $0.startDate >= threeMonthsAgo && $0.startDate <= Date() && $0.status == .completed }
-    
-    let brands = recentCompleted.compactMap { $0.formula?.brand }.filter { !$0.isEmpty }
-    let brandGroup = Dictionary(grouping: brands, by: { $0 })
-    res.topBrands = brandGroup.map { (name, items) in
-        (name, items.count)
-    }.sorted { $0.1 > $1.1 }.prefix(3).map { $0 }
-    
-    let grouped = Dictionary(grouping: completed) { a in
-        period == .year ? cal.date(from: cal.dateComponents([.year, .month], from: a.startDate))! : cal.startOfDay(for: a.startDate)
+}
+
+struct StatsYearPicker: View {
+    @Binding var selectedDate: Date
+    @Binding var isPresented: Bool
+    @State private var year: Int
+    init(selectedDate: Binding<Date>, isPresented: Binding<Bool>) {
+        self._selectedDate = selectedDate
+        self._isPresented = isPresented
+        self._year = State(initialValue: Calendar.current.component(.year, from: selectedDate.wrappedValue))
     }
-    res.dailyData = grouped.map { (date, appts) in
-        (date, NSDecimalNumber(decimal: appts.reduce(0) { $0 + $1.price }).doubleValue)
-    }.sorted { $0.date < $1.date }
+    var body: some View {
+        NavigationStack {
+            Picker("Год", selection: $year) {
+                ForEach(2020...2030, id: \.self) { y in Text("\(y)").tag(y) }
+            }.pickerStyle(.wheel)
+            .navigationTitle("Выберите год").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Готово") {
+                        var comp = Calendar.current.dateComponents([.year, .month], from: selectedDate)
+                        comp.year = year
+                        if let d = Calendar.current.date(from: comp) { selectedDate = d }
+                        isPresented = false
+                    }
+                }
+                ToolbarItem(placement: .cancellationAction) { Button("Отмена") { isPresented = false } }
+            }
+        }
+    }
+}
+
+struct IncomeChartView: View {
+    let data: [Date: Decimal]
+    let periodType: Int
     
-    return res
+    var body: some View {
+        Chart {
+            ForEach(data.sorted(by: { $0.key < $1.key }), id: \.0) { day, amount in
+                BarMark(
+                    x: .value("День", day, unit: periodType == 0 ? .day : .month),
+                    y: .value("Доход", NSDecimalNumber(decimal: amount).doubleValue)
+                )
+                .foregroundStyle(
+                    LinearGradient(colors: [.green, .mint], startPoint: .bottom, endPoint: .top)
+                )
+                .cornerRadius(6)
+            }
+        }
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: periodType == 0 ? 5 : 12)) { _ in
+                AxisValueLabel(format: periodType == 0 ? .dateTime.day() : .dateTime.month(.abbreviated))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .chartYAxis(.hidden) // Скрываем вертикальную ось для минимализма (цифры видны в карточках)
+    }
 }
